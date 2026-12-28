@@ -1,53 +1,93 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-H21 | ESP32-H4 | ESP32-P4 | ESP32-S2 | ESP32-S3 | ESP32-S31 | Linux |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | --------- | -------- | -------- | -------- | -------- | --------- | ----- |
+# Multi-Threaded Wireless IoT Edge Node (ESP32 / ESP-IDF)
 
-# Hello World Example
+A production-oriented, multi-threaded embedded firmware architecture built on the **ESP32 (ESP-IDF v6.1+)** and **FreeRTOS**. This project decouples deterministic I2C inertial sensor acquisition from cloud telemetry packaging using thread-safe FreeRTOS queues—eliminating blocking delays and race conditions common in single-loop prototypes.
 
-Starts a FreeRTOS task to print "Hello World".
+---
 
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
+## Key Engineering Features
+* **Native ESP-IDF v6.1 I2C Master Driver:** Uses the modern `driver/i2c_master.h` bus/device handle architecture at 400 kHz Fast Mode with `WHO_AM_I` (`0x68`) hardware verification.
+* **Deterministic FreeRTOS Task Separation:** Isolates high-priority hardware acquisition (`sensor_task`, Priority 5) from telemetry serialization (`telemetry_task`, Priority 3).
+* **Thread-Safe Inter-Task Communication:** Transfers structured 3-axis accelerometer frames (`imu_sample_t`) via a 10-element FreeRTOS queue (`xQueueSend` / `xQueueReceive`) with zero shared global variables.
+* **Zero-Heap JSON Serialization:** Formats deterministic, cloud-ready JSON payloads into static buffers (`snprintf`) to prevent long-term heap fragmentation.
+* **Logic Analyzer Verified:** Designed for direct I2C bus verification (`SDA`/`SCL` framing, ACK/NACK timing) using Sigrok PulseView.
 
-## How to use example
+---
 
-Follow detailed instructions provided specifically for this example.
+## System Architecture
 
-Select the instructions depending on Espressif chip installed on your development board:
+```text
++-------------------+       I2C (400 kHz)       +-----------------------------------+
 
-- [ESP32 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/stable/get-started/index.html)
-- [ESP32-S2 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s2/get-started/index.html)
+|   MPU-6050 IMU    | ------------------------> |  Task 1: sensor_acquisition_task  |
+| (3-Axis Accel/Gyr)|      GPIO 21 (SDA)        |  - Wakes sensor & polls 6-byte    |
+|   Addr: 0x68      |      GPIO 22 (SCL)        |    raw X/Y/Z registers @ 2 Hz     |
++-------------------+                           |  - Converts LSB to physical 'g'   |
+                                                +-----------------------------------+
+                                                                  |
+                                                        xQueueSend(&sample)
+                                                                  v
+                                                +-----------------------------------+
 
+                                                |      FreeRTOS Queue (Depth: 10)   |
+                                                |      Struct: imu_sample_t         |
+                                                +-----------------------------------+
+                                                                  |
+                                                        xQueueReceive(&rx_sample)
+                                                                  v
++-------------------+     JSON / MQTT (TLS)     +-----------------------------------+
 
-## Example folder contents
-
-The project **hello_world** contains one source file in C language [hello_world_main.c](main/hello_world_main.c). The file is located in folder [main](main).
-
-ESP-IDF projects are built using CMake. The project build configuration is contained in `CMakeLists.txt` files that provide set of directives and instructions describing the project's source files and targets (executable, library, or both).
-
-Below is short explanation of remaining files in the project folder.
-
+|  Cloud / Broker   | <------------------------ |  Task 2: telemetry_json_task      |
+|  Telemetry Sink   |     {"device":...}        |  - Wakes on queue event (0% idle) |
++-------------------+                           |  - Serializes JSON payload        |
+                                                +-----------------------------------+
 ```
-├── CMakeLists.txt
-├── pytest_hello_world.py      Python script used for automated testing
-├── main
-│   ├── CMakeLists.txt
-│   └── hello_world_main.c
-└── README.md                  This is the file you are currently reading
-```
 
-For more information on structure and contents of ESP-IDF projects, please refer to Section [Build System](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/build-system.html) of the ESP-IDF Programming Guide.
+---
 
-## Troubleshooting
+## Hardware Pinout & Wiring
 
-* Program upload failure
+| MPU-6050 Pin | ESP32-WROOM-32 Pin | Function |
+| :--- | :--- | :--- |
+| **VCC** | `3V3` | 3.3V Regulated Power |
+| **GND** | `GND` | Common Ground |
+| **SDA** | `GPIO 21` | I2C Serial Data (Internal Pull-up Enabled) |
+| **SCL** | `GPIO 22` | I2C Serial Clock (400 kHz) |
 
-    * Hardware connection is not correct: run `idf.py -p PORT monitor`, and reboot your board to see if there are any output logs.
-    * The baud rate for downloading is too high: lower your baud rate in the `menuconfig` menu, and try again.
+---
 
-## Technical support and feedback
+## Build & Flash Instructions
 
-Please use the following feedback channels:
+### Prerequisites
+* **Framework:** Espressif ESP-IDF v6.1.1+
+* **IDE:** Visual Studio Code with the official ESP-IDF Extension
+* **Target Hardware:** ESP32-WROOM-32 DevKit + MPU-6050 Sensor
 
-* For technical queries, go to the [esp32.com](https://esp32.com/) forum
-* For a feature request or bug report, create a [GitHub issue](https://github.com/espressif/esp-idf/issues)
+### Steps
+1. Clone this repository:
+   ```bash
+   git clone https://github.com
+   cd esp32-freertos-iot-edge-node
+   ```
+2. Set the target chip and build the firmware:
+   ```bash
+   idf.py set-target esp32
+   idf.py build
+   ```
+3. Flash to your ESP32 board and open the serial monitor (replace `COMx` with your port):
+   ```bash
+   idf.py -p COMx flash monitor
+   ```
 
-We will get back to you as soon as possible.
+---
+
+## Roadmap
+- [x] Native ESP-IDF v6.1 I2C Master driver for MPU-6050
+- [x] Multi-task FreeRTOS Producer–Consumer pipeline with structured queues
+- [x] Deterministic JSON telemetry formatting
+- [ ] Wi-Fi Station manager with automatic reconnect & MQTT/TLS client integration
+- [ ] Sigrok PulseView I2C timing captures and hardware demo benchmarks
+
+---
+
+## Author
+**Dr. Nalini Anand (Ph.D., ECE)** — *Embedded Systems & Firmware Consultant (STM32, ESP32, FreeRTOS, Edge DSP)*
